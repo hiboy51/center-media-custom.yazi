@@ -1,4 +1,5 @@
 local const = require(".const")
+local layout = require(".layout")
 
 local M = {}
 local MAX_ITEMS_IN_CACHE = 10
@@ -179,16 +180,11 @@ local function take(s, from, width)
 	return table.concat(out), after
 end
 
---- Turn cached mediainfo output into the lines of the metadata block, starting
---- `skip` lines in and stopping once the preview area is full.
---- Returns the lines, how many lines were walked through including skipped ones
---- (at most skip + area height), whether the output ended inside the area, and
---- how wide the block of all the lines is, the ones not shown included.
-function M.metadata_lines(job, output, skip)
+-- Unconfigured types keep the upstream section and blacklist behavior.
+local function default_entries(kind, output)
 	local skip_labels = M.get_state(const.STATE_KEY.skip_labels) or const.skip_labels
 	local skip_section_labels = M.get_state(const.STATE_KEY.skip_section_labels) or {}
 	local sections = M.get_state(const.STATE_KEY.sections) or const.sections
-	local kind = (job.mime or ""):match("^([^/]+)/") or ""
 	local keep = sections[kind]
 	-- Trimmed audio also loses the Cover lines under General: like the Image
 	-- section, they describe the cover art the preview shows.
@@ -215,6 +211,23 @@ function M.metadata_lines(job, output, skip)
 	while #entries > 0 and entries[#entries].line == "" do
 		entries[#entries] = nil
 	end
+	return entries
+end
+
+local get_layout = ya.sync(function(state, kind)
+	local layouts = state[const.STATE_KEY.layouts]
+	return layouts and layouts[kind]
+end)
+
+--- Turn cached mediainfo output into the lines of the metadata block, starting
+--- `skip` lines in and stopping once the preview area is full.
+--- Returns the lines, how many lines were walked through including skipped ones
+--- (at most skip + area height), whether the output ended inside the area, and
+--- how wide the block of all the lines is, the ones not shown included.
+function M.metadata_lines(job, output, skip)
+	local kind = (job.mime or ""):match("^([^/]+)/") or ""
+	local custom = get_layout(kind)
+	local entries = custom and layout.entries(custom, output) or default_entries(kind, output)
 
 	-- A line wider than the pane would make the block as wide as the pane, which
 	-- leaves it where it is instead of centering it. Such a line gets the width
@@ -235,7 +248,10 @@ function M.metadata_lines(job, output, skip)
 	end
 	-- A heading that fits is not cut or wrapped either, and metadata that is
 	-- only headings, all of which fit, is as wide as they are.
-	if width > 0 or (headings > 0 and not overflows) then
+	if custom and overflows then
+		-- A short row must not force a long custom row into a narrow column.
+		width = math.max(1, job.area.w)
+	elseif width > 0 or (headings > 0 and not overflows) then
 		width = math.max(width, headings)
 	else
 		width = math.max(1, job.area.w)
@@ -425,7 +441,8 @@ function M.peek(module, job, image, more)
 			x = area.x,
 			y = area.y,
 			w = area.w,
-			h = height > 0 and math.max(area.h - height, area.h / 2) or area.h,
+			-- Yazi treats a fractional height as zero, so give the image the extra row.
+			h = height > 0 and math.max(area.h - height, math.ceil(area.h / 2)) or area.h,
 		}))
 	end
 	-- No image is made for a skip past the end of a video. Keep the room the

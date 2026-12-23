@@ -1,0 +1,117 @@
+name: Review upstream changes
+
+on:
+  schedule:
+    - cron: "17 2 * * 1" # Monday 10:17 in China
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  compare:
+    if: github.repository == 'hiboy51/center-media-custom.yazi' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.upstream.outputs.sha }}
+      pending: ${{ steps.upstream.outputs.pending }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: upstream
+        run: |
+          set -euo pipefail
+          git fetch --no-tags https://github.com/ENEmyr/center-media.yazi.git refs/heads/main
+          sha=$(git rev-parse 'FETCH_HEAD^{commit}')
+          git merge-base HEAD "$sha" >/dev/null
+          count=$(git rev-list --count "HEAD..$sha")
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "pending=$count" >> "$GITHUB_OUTPUT"
+          echo "Upstream [\`$sha\`](https://github.com/ENEmyr/center-media.yazi/commit/$sha) · $count unmerged commits" >> "$GITHUB_STEP_SUMMARY"
+          if ! git diff --quiet "HEAD...$sha" -- .github/workflows; then
+            echo 'Upstream workflows changed. Inspect permissions before running PR jobs. If GitHub blocks the sync reference, review manually.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [[ $count != 0 ]]; then
+            echo "[Review changes](https://github.com/$GITHUB_REPOSITORY/compare/main...ENEmyr:main)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  # This job can publish a reference to an existing upstream commit. Never
+  # check out or execute upstream files with this token.
+  propose:
+    needs: compare
+    if: needs.compare.outputs.pending != '0' && vars.UPSTREAM_PR == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Open or refresh a single draft in this fork
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.compare.outputs.sha }}
+        run: |
+          set -euo pipefail
+          repo=$GITHUB_REPOSITORY
+          branch=sync/upstream-main
+          endpoint="repos/$repo"
+          [[ $SHA =~ ^[a-f0-9]{40}$ ]]
+          # A fork shares upstream Git objects. Never force-push over local work.
+          prior=$(gh api "$endpoint/git/matching-refs/heads/$branch" --jq '.[] | select(.ref=="refs/heads/sync/upstream-main") | .object.sha')
+          prs=$(gh api "$endpoint/pulls?state=all&base=main&head=$GITHUB_REPOSITORY_OWNER:$branch&per_page=100")
+          number=$(jq -r 'map(select(.state=="open")) | .[0].number // empty' <<< "$prs")
+          if [[ -z $number ]] && jq -e --arg sha "$SHA" 'any(.[]; .state=="closed" and .head.sha==$sha)' <<< "$prs" >/dev/null; then
+            echo 'Already reviewed and closed for this revision.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [[ -z $prior ]]; then
+            gh api "$endpoint/git/refs" -f ref="refs/heads/$branch" -f sha="$SHA" >/dev/null
+          elif [[ $prior != "$SHA" ]]; then
+            gh api -X PATCH "$endpoint/git/refs/heads/$branch" -f sha="$SHA" -F force=false >/dev/null
+          fi
+          if [[ -z $number ]]; then
+            body="Review updates from [ENEmyr/center-media.yazi](https://github.com/ENEmyr/center-media.yazi). Check layout allowlists, odd pane heights, frame seeking, dependencies and workflow permissions. [Merge checks](https://github.com/$repo/actions/workflows/sync-upstream.yml) run separately for each candidate. Resolve conflicts and review the changes before merging."
+            number=$(gh api "$endpoint/pulls" -f base=main -f head="$branch" -F draft=true \
+              -f title='Review upstream center-media changes' -f body="$body" --jq '.number')
+          fi
+          echo "[Review PR #$number](https://github.com/$repo/pull/$number)" >> "$GITHUB_STEP_SUMMARY"
+
+  # Run independently, even if PR creation is off or GitHub requires approval
+  # for the ordinary pull_request workflow. No credentials in the checkout.
+  test:
+    needs: compare
+    if: needs.compare.outputs.pending != '0' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Test the prospective merge without creating a commit
+        env:
+          SHA: ${{ needs.compare.outputs.sha }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags https://github.com/ENEmyr/center-media.yazi.git "$SHA"
+          if ! git merge-tree --write-tree HEAD "$SHA" > "$RUNNER_TEMP/merge"; then
+            cat "$RUNNER_TEMP/merge"
+            echo 'Merge conflict or merge error. Manual review required.' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          tree=$(head -1 "$RUNNER_TEMP/merge")
+          mkdir "$RUNNER_TEMP/preview"
+          git archive "$tree" | tar -x -C "$RUNNER_TEMP/preview"
+          sudo apt-get update -qq
+          sudo apt-get install -y lua5.4
+          cd "$RUNNER_TEMP/preview"
+          for file in *.lua tests/*.lua examples/*.lua; do luac5.4 -p "$file"; done
+          for suite in tests/metadata.lua tests/center.lua tests/video.lua; do lua5.4 "$suite"; done
+          echo "Merge simulation and Lua tests passed for $SHA against $GITHUB_SHA." >> "$GITHUB_STEP_SUMMARY"

@@ -271,6 +271,59 @@ check("Thai vowel and tone marks do not cost the last characters", thai[2] == "T
 local exact, _, eof_exact = render(fixture("song.mp3"), "audio/mpeg", { h = #full })
 check("metadata that ends exactly at the bottom of the area has reached its end", #exact == #full and eof_exact)
 
+-- Layouts are allowlists, including when a file gains new, unrecognized tags.
+local configured = {
+	video = {
+		{ label = "容器", fields = { "General.Format", "Video.Format", "General.File size" } },
+		{ label = "尺寸", fields = { "Video.Width", "Video.Height" }, sep = " × ", pixels = true },
+		{ label = "码率", fields = { { "Video.Bit rate", "General.Overall bit rate" } } },
+		{ label = "缺失", fields = { "Video.Missing" } },
+		{ label = "", fields = { "Video.Color space", "Video.Missing", "Video.Bit depth" }, sep = " / " },
+		"Video.Frame rate",
+	},
+}
+setup({ layouts = configured, skip_labels = { "Format" }, sections = { video = { "General" } } })
+local tagged = fixture("video.mp4"):gsub("General\n", "General\nwxMeta    : private\nAIGC    : {  : hidden}\n")
+local formatted, n, done = render(tagged, "video/mp4")
+check("layout orders fields, including the same label from two sections",
+	formatted[1] == "容器: MPEG-4 · AVC · 22.2 KiB")
+check("pixels compact and join the two dimensions", formatted[2] == "尺寸: 640 × 360 px")
+check("a fallback contributes only the first available value", formatted[3] == "码率: 56.0 kb/s")
+check("missing fields leave no label, row or extra separator", formatted[4] == "YUV / 8 bits")
+check("shorthand keeps the original label", formatted[5] == "Frame rate: 25.000 FPS")
+check("unknown metadata never leaks", n == 5 and done and #formatted == 5 and not any(formatted, "private"))
+check("compilation does not mutate the caller", configured.video[6] == "Video.Frame rate")
+check("other media retain the ordinary filters", has(render(fixture("image.png"), "image/png"), "Image"))
+local pages = render(tagged, "video/mp4", { skip = 1, h = 2 })
+check("scrolling uses formatted rows", #pages == 2 and pages[1] == formatted[2] and pages[2] == formatted[3])
+local fallback = render(tagged:gsub("Bit rate  +: 56.0 kb/s", ""), "video/mp4")
+check("missing primary selector falls back", fallback[3] == "码率: 60.7 kb/s")
+local problem = render("Error: tool failure\n" .. tagged, "video/mp4")
+check("a layout keeps tool errors", problem[1] == "Error: tool failure")
+setup({ layouts = { audio = { "Audio.Format", "Audio #2.Format" }, video = {} } })
+local numbered = render(multi, "audio/mpeg")
+check("select the first or a numbered stream", numbered[1] == "Format: AAC" and numbered[2] == "Format: Opus")
+check("an empty allowlist hides every tag", #render(tagged, "video/mp4") == 0)
+check("a missing match cannot fall back to all tags", #render("General\nTitle   : private", "audio/mpeg") == 0)
+setup({ layouts = { image = {
+	{ label = "Format", fields = { "General.Format", "Image.Format" } },
+	{ label = "Size", fields = { "Image.Width", "Image.Height" }, pixels = true, sep = " × " },
+} } })
+local square = render(fixture("image.png"), "image/png")
+check("a repeated format prints once", square[1] == "Format: PNG")
+check("a square image retains its height", square[2] == "Size: 600 × 600 px")
+setup({ layouts = { audio = { "General.Title", "Audio.Format" } } })
+rt.preview.wrap = ui.Wrap.YES
+local narrow_custom = render("General\nTitle    : " .. string.rep("x", 40) .. "\nAudio\nFormat    : AAC", "audio/mpeg", { w = 24 })
+check("long custom rows use the full pane width", #narrow_custom == 3)
+rt.preview.wrap = ui.Wrap.NO
+check("reject a misspelled type", not pcall(setup, { layouts = { viedo = { "Video.Format" } } }))
+check("reject a row used as the layout", not pcall(setup, { layouts = { video = { fields = { "Video.Width" } } } }))
+check("reject a sparse list", not pcall(setup, { layouts = { image = { [2] = "Image.Width" } } }))
+check("reject a selector without a section", not pcall(setup, { layouts = { video = { "Width" } } }))
+setup({})
+check("unsetting layouts restores original sections", has(render(tagged, "video/mp4"), "General"))
+
 -- The session caches.
 state = {}
 for i = 1, 25 do
@@ -372,14 +425,21 @@ fs = { cha = function()
 	return {}
 end }
 -- An image 3 rows tall, moved 2 rows down by the centering.
-ya.image_show = function()
+local image_height
+ya.image_show = function(_, area)
+	image_height = area.h
 	return { h = 5 }, nil, 2
 end
 local rect
 lines, rect = peek(0, nil, "cover.jpg")
+check("the image gets half of a 10-row pane when the metadata is long", image_height == 5)
 check("metadata under an image leaves as much room below it as the image above", rect.h == 3 and #lines == 3 and last(lines) == "…")
 local block_width = select(4, utils.metadata_lines({ mime = "audio/mpeg", area = { w = 80, h = 10 } }, fixture("song.mp3"), 0))
 check("the block width goes along with the lines", block_width and drawn[#drawn].lines.width == block_width)
+peek(0, nil, "cover.jpg", 11)
+check("the image gets the extra row in an odd-height pane", image_height == 6)
+peek(0, nil, "cover.jpg", 1)
+check("one visible row is enough for an image", image_height == 1)
 module.preload = function()
 	return true, "Failed to start `ffmpeg`."
 end

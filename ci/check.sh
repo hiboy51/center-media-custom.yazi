@@ -14,6 +14,7 @@ trap 'rm -rf "$media"' EXIT
 yazi --version
 lua "$ci/../tests/metadata.lua"
 lua "$ci/../tests/center.lua"
+lua "$ci/../tests/video.lua"
 bash "$ci/samples.sh" "$media"
 bash "$ci/contract.sh" "$media"
 bash "$ci/e2e.sh" "$media"

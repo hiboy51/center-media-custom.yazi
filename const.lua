@@ -18,6 +18,7 @@ M.sections = {
 }
 
 M.STATE_KEY = {
+	layouts = "layouts",
 	skip_labels = "skip_labels",
 	skip_section_labels = "skip_section_labels",
 	sections = "sections",

@@ -1,4 +1,57 @@
-# center-media.yazi
+# center-media-custom.yazi
+
+这是 [ENEmyr/center-media.yazi](https://github.com/ENEmyr/center-media.yazi) 的独立 Fork。它支持按媒体类型编排元数据，修复奇数行预览区的图像高度问题，并在本地视频缺少后续关键帧时用 FFmpeg 解码普通帧。
+
+## 安装与更新
+
+安装时运行 `ya pkg add hiboy51/center-media-custom`。从原版迁移时，将以下三处使用的插件名从 `center-media` 改为 `center-media-custom`，然后重新打开 Yazi。
+
+- `yazi.toml` 中的预览器和预加载器
+- `keymap.toml` 中切换图片和元数据的命令
+- `init.lua` 中的 `require("center-media-custom"):setup(...)`
+
+[完整排版示例](examples/compact.lua) 同时涵盖图片、视频、音乐。日常修改只需编辑自己的 `init.lua`。使用 `ya pkg upgrade` 时，Yazi 会更新受它管理且未锁定的包。请将自定义设置保存在插件目录外。
+
+## 元数据排版
+
+每个类型的行列表就是该类型的白名单。可配置的类型为 `video`、`image`、`audio`、`application` 和 `text`。原来的 `sections`、`skip_labels` 和 `skip_section_labels` 继续用于没有定义布局的类型。以下示例将容器、编码和大小放在一行，再依次显示分辨率、时长和位深。
+
+```lua
+require("center-media-custom"):setup({
+  layouts = {
+    video = {
+      { label = "格式", fields = { "General.Format", "Video.Format", "General.File size" } },
+      { label = "尺寸", fields = { "Video.Width", "Video.Height" }, sep = " × ", pixels = true },
+      { label = "时长", fields = { { "General.Duration", "Video.Duration" } } },
+      "Video.Bit depth",
+    },
+  },
+})
+```
+
+| 设置 | 行为 |
+| --- | --- |
+| `video`、`audio`、`image` | 按 MIME 主类型选择布局。空列表隐藏普通字段，工具报错仍可显示。 |
+| `"Video.Bit depth"` | 一行只显示一个字段，沿用原标签。区分大小写，名称以 `mediainfo 文件名` 的输出为准。 |
+| `fields` | 按顺序组合多个字段，缺失值自动跳过，整行无值时不占空间。普通行中相邻相同的值只显示一次。 |
+| 嵌套列表 | 按顺序取第一个有值的字段，适用于时长、码率或标题的不同来源。 |
+| `label`、`sep` | 可改行名和分隔符。默认用首字段名和 ` · `，设 `label = ""` 可隐藏行名。 |
+| `pixels = true` | 把两个像素值压缩成如 `1920 × 1080 px`，保留相等的宽和高。 |
+| `Audio.Format`、`Audio #2.Format` | 前者选择第一条音轨，后者指定编号。 |
+
+默认仍使用 Yazi 的视频预览和缓存。仅当本地视频没有产生目标缩略图时，插件才尝试解码普通帧。长关键帧间隔会增加首次定位的耗时。时间点沿用 Yazi 的整秒规则，因此相邻的滚动位置可能共用同一画面。
+
+## 跟踪上游
+
+[Review upstream changes](https://github.com/hiboy51/center-media-custom.yazi/actions/workflows/sync-upstream.yml) 每周一北京时间 10:17 检查原仓库的 `main`，也可以在 Actions 中手动运行。发现新提交后，独立的只读任务对试合并结果做语法检查和单元测试。遇到冲突时，先解决冲突再验证。
+
+启用仓库变量 `UPSTREAM_PR=true` 和 GitHub 的 Actions 创建 PR 权限后，工作流将上游已有提交同步到本 Fork 的 `sync/upstream-main`，并新建或更新一条草稿 PR。它不会强推、批准或合并。关闭草稿会跳过该版本。可由维护者或 AI 评估每项改动，重点复查布局、图片尺寸、抽帧、依赖和工作流权限。建议保留上游提交历史，方便下次比较。只有进入本 Fork 默认分支的改动才会通过正常升级分发。
+
+如果上游改动涉及工作流，请先审查权限。GitHub 可能阻止自动更新带有工作流改动的分支，此时可从检查报告的比较链接手动处理。
+
+GitHub 可能在公开仓库连续 60 天没有活动时[暂停定时工作流](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/disable-and-enable-workflows)。也可以用[本地检查脚本](scripts/README.md)随时核对。
+
+## Original preview features
 
 Centered media previews for [Yazi](https://github.com/sxyazi/yazi): the image
 horizontally, the image and its metadata as one block vertically, and the
@@ -85,7 +138,7 @@ geometry is read back from Yazi rather than assumed.
 ## Installation
 
 ```sh
-ya pkg add ENEmyr/center-media
+ya pkg add hiboy51/center-media-custom
 ```
 
 ### Coming from mediainfo.yazi
@@ -96,12 +149,12 @@ no longer reach it. The previewer is the one from mediainfo.yazi, so moving
 over is a matter of renaming:
 
 1. Remove the old plugin with `ya pkg delete boydaihungst/mediainfo`.
-2. In `yazi.toml`, change `run = "mediainfo"` to `run = "center-media"` in both
+2. In `yazi.toml`, change `run = "mediainfo"` to `run = "center-media-custom"` in both
    the previewers and the preloaders. Arguments such as `--no-metadata` stay as
    they are.
 3. In `init.lua`, move the options of `require("mediainfo"):setup()` into
-   `require("center-media"):setup()`.
-4. In `keymap.toml`, change `plugin mediainfo --` to `plugin center-media --`.
+   `require("center-media-custom"):setup()`.
+4. In `keymap.toml`, change `plugin mediainfo --` to `plugin center-media-custom --`.
 
 The cached metadata is stored the same way as before, so the existing cache
 keeps working. One default differs: audio shows only the `General` and `Audio`
@@ -116,11 +169,11 @@ is going to show:
 ```toml
 [[plugin.prepend_previewers]]
 mime = "{audio,video,image}/*"
-run  = "center-media"
+run  = "center-media-custom"
 
 [[plugin.prepend_preloaders]]
 mime = "{audio,video,image}/*"
-run  = "center-media"
+run  = "center-media-custom"
 ```
 
 Subtitles and Adobe files are previewed too once they are routed here. Some
@@ -130,19 +183,19 @@ rule is there as well:
 ```toml
 [[plugin.prepend_previewers]]
 mime = "application/{subrip,postscript,illustrator,dvb.ait,vnd.adobe.illustrator,eps}"
-run  = "center-media"
+run  = "center-media-custom"
 
 [[plugin.prepend_previewers]]
 url = "*.{ai,eps,ait}"
-run = "center-media"
+run = "center-media-custom"
 
 [[plugin.prepend_preloaders]]
 mime = "application/{subrip,postscript,illustrator,dvb.ait,vnd.adobe.illustrator,eps}"
-run  = "center-media"
+run  = "center-media-custom"
 
 [[plugin.prepend_preloaders]]
 url = "*.{ai,eps,ait}"
-run = "center-media"
+run = "center-media-custom"
 ```
 
 Any other format [mediainfo supports](https://mediaarea.net/en/MediaInfo/Support/Formats)
@@ -156,11 +209,11 @@ preloader alike:
 ```toml
 [[plugin.prepend_previewers]]
 mime = "video/*"
-run  = "center-media --no-preview"
+run  = "center-media-custom --no-preview"
 
 [[plugin.prepend_preloaders]]
 mime = "video/*"
-run  = "center-media --no-preview"
+run  = "center-media-custom --no-preview"
 ```
 
 ### Options
@@ -168,7 +221,7 @@ run  = "center-media --no-preview"
 `setup` is optional. These are the defaults:
 
 ```lua
-require("center-media"):setup({
+require("center-media-custom"):setup({
   -- Centering
   target     = "mediainfo", -- previewer to center; "mediainfo" is the bundled one
   horizontal = true,        -- center the image left to right
@@ -234,7 +287,7 @@ without a second copy of the plugin:
 ```toml
 [[plugin.prepend_previewers]]
 mime = "font/*"
-run  = "center-media font"
+run  = "center-media-custom font"
 ```
 
 Whether that looks right depends on the previewer. One that deliberately parks
@@ -252,15 +305,15 @@ says:
 ```toml
 [mgr]
 prepend_keymap = [
-  { on = "<F3>", run = "plugin center-media -- toggle-metadata", desc = "Toggle media metadata" },
-  { on = "<F4>", run = "plugin center-media -- toggle-preview", desc = "Toggle media image" },
-  { on = "<F5>", run = "plugin center-media -- reset", desc = "Reset media preview" },
+  { on = "<F3>", run = "plugin center-media-custom -- toggle-metadata", desc = "Toggle media metadata" },
+  { on = "<F4>", run = "plugin center-media-custom -- toggle-preview", desc = "Toggle media image" },
+  { on = "<F5>", run = "plugin center-media-custom -- reset", desc = "Reset media preview" },
 ]
 ```
 
 The actions are `toggle-metadata`, `toggle-preview`, `hide-metadata`,
 `hide-preview`, `show-metadata`, `show-preview` and `reset`. Several can be run
-at once as flags, as in `plugin center-media -- --show-preview --hide-metadata`.
+at once as flags, as in `plugin center-media-custom -- --show-preview --hide-metadata`.
 
 Yazi's seek keys (`J` and `K` by default) scroll the metadata. Metadata that
 does not fit in the pane ends in an ellipsis, as a hint that there is more to
@@ -338,6 +391,7 @@ Lua 5.5, the version Yazi runs plugins with:
 ```sh
 lua tests/metadata.lua
 lua tests/center.lua
+lua tests/video.lua
 ```
 
 A GitHub Actions workflow also runs the plugin inside Yazi against the tools
