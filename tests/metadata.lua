@@ -440,6 +440,110 @@ peek(0, nil, "cover.jpg", 11)
 check("the image gets the extra row in an odd-height pane", image_height == 6)
 peek(0, nil, "cover.jpg", 1)
 check("one visible row is enough for an image", image_height == 1)
+-- Layout decisions use measured terminal columns, not byte counts.
+local responsive = require(".responsive")
+local portrait = { w = 834, h = 1112 }
+local landscape = { w = 1920, h = 1080 }
+local limits = { max_width = 3840, max_height = 2160 }
+local fields = { { width = 26 }, { width = 18 }, { width = 14 }, { width = 27 }, { width = 16 }, { width = 17 } }
+local function plan(w, h, info, options, entries)
+	return responsive.plan({ x = 7, y = 1, w = w, h = h }, entries or fields, info,
+		responsive.compile(options, false), 11, 25, limits)
+end
+local wide = plan(85, 31, portrait)
+check("a portrait uses the entire height beside six rows",
+	wide.right == 62 and wide.image.w == 53 and wide.image.h == 31 and #wide.grid.rows == 6)
+local compact = plan(68, 31, portrait)
+check("a medium pane keeps three complete pairs below the image",
+	not compact.right and compact.image.h == 28 and compact.grid.second == 29 and #compact.grid.rows == 3)
+local narrow_grid = plan(48, 31, portrait)
+check("a wide value can claim a row while narrower pairs stay aligned",
+	not narrow_grid.right and #narrow_grid.grid.rows == 4 and #narrow_grid.grid.rows[2] == 1)
+local slim = plan(31, 31, portrait)
+check("one column below when there is no usable pair", not slim.right and not slim.grid.second and #slim.grid.rows == 6)
+check("landscape uses two columns below", not plan(85, 31, landscape).right and plan(85, 31, landscape).grid.second)
+check("forced bottom and one column", plan(85, 31, portrait, {position = "bottom", columns = 1}).image.h == 25)
+check("two columns on the right when requested and room permits",
+	plan(125, 31, portrait, {position = "right", columns = 2}).grid.second
+	and plan(125, 31, portrait, {position = "right", columns = 2}).right)
+check("missing dimensions never guess a right-hand position",
+	not responsive.plan({x=0,y=0,w=85,h=31}, fields, portrait, responsive.compile(true)).right)
+check("a long field falls back to normal wrapping", not plan(20, 31, portrait))
+check("a nearly full pane still leaves room for a useful image", not plan(32, 7, portrait))
+check("responsive can be disabled", not plan(85, 31, portrait, false))
+check("reject an invalid position", not pcall(setup, { responsive = { position = "above" } }))
+check("reject an invalid column count", not pcall(setup, { responsive = { columns = 0 } }))
+local bounded, ordered = true, true
+for _, info in ipairs({ portrait, landscape, { w = 75, h = 120 } }) do
+	for w = 1, 132, 3 do
+		for h = 1, 43, 2 do
+			local p = plan(w, h, info)
+			if p then
+				local pic = p.image
+				local grid = p.grid
+				bounded = bounded and pic.w >= 1 and pic.h >= 1 and pic.w % 1 == 0 and pic.h % 1 == 0
+					and pic.x + pic.w <= 7 + w and pic.h <= h and grid.width <= w and #grid.rows <= h
+					and ((p.right and pic.x + pic.w < p.right and p.right + grid.width <= 7 + w)
+					or (not p.right and pic.h + #grid.rows <= h))
+				local n = 0
+				for _, row in ipairs(grid.rows) do
+					if row[2] then
+						bounded = bounded and row[1].width < grid.second and grid.second + row[2].width <= grid.width
+					end
+					for _, e in ipairs(row) do
+						n = n + 1
+						ordered = ordered and e == fields[n]
+					end
+				end
+				ordered = ordered and n == #fields
+			end
+		end
+	end
+end
+check("resize sweep keeps positive whole cells, bounded blocks and disjoint columns", bounded)
+check("resize sweep preserves every field exactly once in reading order", ordered)
+
+-- Render an actual configured layout through the same peek used for video.
+setup({ horizontal = false, layouts = { video = {
+	{ label = "A", fields = { "General.Format" } },
+	{ label = "B", fields = { "Video.Width" } },
+	{ label = "C", fields = { "Video.Height" } },
+	{ label = "D", fields = { "Video.Format" } },
+} } })
+rt.term = { cell_size = function() return 11, 25 end }
+rt.preview.max_width, rt.preview.max_height = limits.max_width, limits.max_height
+ya.image_info = function() return portrait end
+local image_rect
+ya.image_show = function(_, r)
+	image_rect = r
+	return { h = r.h }, nil, 0
+end
+local sample = "General\nFormat    : MP4\nVideo\nWidth    : 834\nHeight    : 1112\nFormat    : AVC\n"
+state[const.STATE_KEY.cached_mediainfo] = { [cache .. const.suffix] = sample }
+local function at(w, skip)
+	drawn, emitted = nil, nil
+	utils.peek(module, { skip = skip, mime = "video/mp4", args = {}, file = { url = "frame" },
+		area = { x = 4, y = 1, w = w, h = 31 } }, "frame", function() return skip <= 90 end)
+	return drawn and drawn[#drawn]
+end
+local side = at(85, 0)
+check("right metadata is separate and vertically aligned with the frame",
+	side.rect.x == image_rect.x + image_rect.w + 2 and side.rect.y == 14 and #side.lines == 4)
+local sought = at(85, 5)
+check("seeking keeps the entire visible grid", #sought.lines == 4 and sought.lines[1].text == "A: MP4"
+	and sought.lines[4].text == "D: AVC" and not emitted)
+utils.peek(module, { skip = 5, mime = "video/mp4", args = { no_preview = true }, file = { url = "frame" },
+	area = { x = 4, y = 1, w = 85, h = 31 } })
+check("hiding the frame keeps the video position and all fields",
+	not emitted and drawn[#drawn].lines[2].text == "C: 1112   D: AVC")
+local pair = at(40, 5)
+check("a resize during seek renders two styled pairs", #pair.lines == 2 and pair.lines[1].text == "A: MP4    B: 834"
+	and pair.lines[2].text == "C: 1112   D: AVC" and pair.rect.y == 30)
+state[const.STATE_KEY.units] = 5
+at(85, 95)
+check("the last valid frame remains the seek limit", emitted and emitted.args[1] == 90 and emitted.args.upper_bound)
+
+setup({})
 module.preload = function()
 	return true, "Failed to start `ffmpeg`."
 end

@@ -1,6 +1,6 @@
 # center-media-custom.yazi
 
-这是 [ENEmyr/center-media.yazi](https://github.com/ENEmyr/center-media.yazi) 的独立 Fork。它支持按媒体类型编排元数据，修复奇数行预览区的图像高度问题，并在本地视频缺少后续关键帧时用 FFmpeg 解码普通帧。
+这是 [ENEmyr/center-media.yazi](https://github.com/ENEmyr/center-media.yazi) 的独立 Fork。它支持按媒体类型编排元数据，根据预览区大小自动切换图文位置和列数，修复奇数行预览区的图像高度问题，并在本地视频缺少后续关键帧时用 FFmpeg 解码普通帧。
 
 ## 安装与更新
 
@@ -11,6 +11,25 @@
 - `init.lua` 中的 `require("center-media-custom"):setup(...)`
 
 [完整排版示例](examples/compact.lua) 同时涵盖图片、视频、音乐。日常修改只需编辑自己的 `init.lua`。使用 `ya pkg upgrade` 时，Yazi 会更新受它管理且未锁定的包。请将自定义设置保存在插件目录外。
+
+## 自适应图文布局
+
+已配置 `layouts` 的媒体类型默认启用自适应布局。插件读取实际预览区、字符格像素大小和缓存画面的比例，按终端显示宽度测量每项元数据。它会比较以下几种排法，优先在完整显示字段的前提下保留更大的画面。
+
+- 竖幅画面在宽窗中可占满高度，元数据放在右侧，与画面垂直居中对齐。
+- 横幅画面或较窄的窗口通常把元数据排在下方。两列按从左到右、从上到下的顺序阅读，较长的字段可以独占一行。
+- 窗口继续变窄时恢复单列。整行超宽或空间不足时沿用 Yazi 的换行、截断和滚动设置。没有自定义字段的类型仍使用原来的布局。
+
+调整窗口大小时会重新排版。所有字段都放得下时，前后跳转视频或切换封面会保留整组字段。隐藏图片或元数据的快捷键仍然有效。
+
+可以在 `setup` 里与 `layouts` 同级添加 `responsive = { position = "auto", columns = "auto" }`。两个选项相互独立。
+
+| 选项 | 可选值 |
+| --- | --- |
+| `position` | `"auto"` 自动选择，`"right"` 优先放右侧，`"bottom"` 优先放下方 |
+| `columns` | `"auto"` 自动选择，`1` 只用单列，`2` 尽量用两列 |
+
+例如 `responsive = { position = "bottom", columns = 2 }` 优先在画面下放两列。放不下时自动回退。设为 `responsive = false` 可恢复原来的下方单列和滚动行为。未获得终端字符格尺寸时只在下方安排文字。
 
 ## 元数据排版
 
@@ -43,7 +62,7 @@ require("center-media-custom"):setup({
 
 ## 跟踪上游
 
-[Review upstream changes](https://github.com/hiboy51/center-media-custom.yazi/actions/workflows/sync-upstream.yml) 每周一北京时间 10:17 检查原仓库的 `main`，也可以在 Actions 中手动运行。发现新提交后，独立的只读任务对试合并结果做语法检查和单元测试。遇到冲突时，先解决冲突再验证。
+本 Fork 已停用 [Review upstream changes](https://github.com/hiboy51/center-media-custom.yazi/actions/workflows/sync-upstream.yml) 的定时同步，保留兼容性测试。需要独立使用该工作流时，可重新启用并在 Actions 中手动运行。发现新提交后，独立的只读任务对试合并结果做语法检查和单元测试。遇到冲突时，先解决冲突再验证。
 
 启用仓库变量 `UPSTREAM_PR=true` 和 GitHub 的 Actions 创建 PR 权限后，工作流将上游已有提交同步到本 Fork 的 `sync/upstream-main`，并新建或更新一条草稿 PR。它不会强推、批准或合并。关闭草稿会跳过该版本。可由维护者或 AI 评估每项改动，重点复查布局、图片尺寸、抽帧、依赖和工作流权限。建议保留上游提交历史，方便下次比较。只有进入本 Fork 默认分支的改动才会通过正常升级分发。
 
@@ -230,6 +249,8 @@ require("center-media-custom"):setup({
   text       = "block",     -- "block", "center" or "off"
 
   -- Metadata shown by the bundled previewer
+  -- Applies only to types with a custom layouts list. Set false for classic scrolling.
+  responsive = { position = "auto", columns = "auto" },  -- "right" or "bottom", 1 or 2
   sections = {
     audio = { "General", "Audio" },
   },

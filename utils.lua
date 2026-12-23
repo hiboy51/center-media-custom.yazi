@@ -1,5 +1,6 @@
 local const = require(".const")
 local layout = require(".layout")
+local responsive = require(".responsive")
 
 local M = {}
 local MAX_ITEMS_IN_CACHE = 10
@@ -216,18 +217,53 @@ end
 
 local get_layout = ya.sync(function(state, kind)
 	local layouts = state[const.STATE_KEY.layouts]
-	return layouts and layouts[kind]
+	return layouts and layouts[kind], state[const.STATE_KEY.responsive]
 end)
+
+local function prepare(job, output)
+	local kind = (job.mime or ""):match("^([^/]+)/") or ""
+	local custom, options = get_layout(kind)
+	local entries = custom and layout.entries(custom, output) or default_entries(kind, output)
+	for _, entry in ipairs(entries) do
+		entry.width = ui.Line(entry.line):width()
+	end
+	return entries, custom, options
+end
+
+-- Style each field separately, even on a line shared with a second field.
+local function append(spans, piece, label, head, style)
+	if head > 0 then
+		spans[#spans + 1] = ui.Span(utf8_sub(piece, 1, head)):style(style)
+	end
+	if head < utf8.len(piece) or not label then
+		spans[#spans + 1] = ui.Span(utf8_sub(piece, head + 1)):style(
+			label and (th.spot.tbl_col or ui.Style():fg("blue")) or (th.spot.title or ui.Style():fg("green"))
+		)
+	end
+end
+
+local function grid_lines(grid)
+	local lines = {}
+	local style = ui.Style():fg("reset"):bold()
+	for _, row in ipairs(grid.rows) do
+		local spans = {}
+		for col, entry in ipairs(row) do
+			if col == 2 then
+				spans[#spans + 1] = ui.Span(string.rep(" ", grid.second - row[1].width))
+			end
+			append(spans, entry.line, entry.label, entry.label and utf8.len(entry.label) + 2 or 0, style)
+		end
+		lines[#lines + 1] = ui.Line(spans)
+	end
+	return lines
+end
 
 --- Turn cached mediainfo output into the lines of the metadata block, starting
 --- `skip` lines in and stopping once the preview area is full.
 --- Returns the lines, how many lines were walked through including skipped ones
 --- (at most skip + area height), whether the output ended inside the area, and
 --- how wide the block of all the lines is, the ones not shown included.
-function M.metadata_lines(job, output, skip)
-	local kind = (job.mime or ""):match("^([^/]+)/") or ""
-	local custom = get_layout(kind)
-	local entries = custom and layout.entries(custom, output) or default_entries(kind, output)
+local function render(job, skip, entries, custom)
 
 	-- A line wider than the pane would make the block as wide as the pane, which
 	-- leaves it where it is instead of centering it. Such a line gets the width
@@ -237,7 +273,6 @@ function M.metadata_lines(job, output, skip)
 	-- edge rather than at the width of "General".
 	local width, headings, overflows = 0, 0, false
 	for _, entry in ipairs(entries) do
-		entry.width = ui.Line(entry.line):width()
 		if entry.width > job.area.w then
 			overflows = true
 		elseif entry.heading then
@@ -279,14 +314,7 @@ function M.metadata_lines(job, output, skip)
 				local len = utf8.len(piece)
 				local head = math.max(0, math.min(label_len - pos + 1, len))
 				local spans = {}
-				if head > 0 then
-					spans[#spans + 1] = ui.Span(utf8_sub(piece, 1, head)):style(label_style)
-				end
-				if head < len or not label then
-					spans[#spans + 1] = ui.Span(utf8_sub(piece, head + 1)):style(
-						label and (th.spot.tbl_col or ui.Style():fg("blue")) or (th.spot.title or ui.Style():fg("green"))
-					)
-				end
+				append(spans, piece, label, head, label_style)
 				if long then
 					spans[#spans + 1] = ellipsis()
 				end
@@ -302,6 +330,10 @@ function M.metadata_lines(job, output, skip)
 		end
 	end
 	return lines, last_line, EOF_mediainfo, width
+end
+
+function M.metadata_lines(job, output, skip)
+	return render(job, skip, prepare(job, output))
 end
 
 --- How many seek steps the preview has been scrolled by.
@@ -320,14 +352,6 @@ end
 
 local function error_line(err)
 	return ui.Line(tostring(err)):style(th.spot.title or ui.Style():fg("red"))
-end
-
---- Whether `image` is the blank 1x1 picture audio.lua caches in place of
---- missing cover art. It only keeps preload from looking for the cover again,
---- and drawing it would push the metadata down by the rows it takes.
-local function blank(image)
-	local info = ya.image_info(image)
-	return info ~= nil and info.w == 1 and info.h == 1
 end
 
 --- What the next peek needs to clear the metadata this one drew: `rect`, and
@@ -356,8 +380,68 @@ local function fit(lines, rows, eof, margin)
 	return fitted, rows
 end
 
---- The peek every media module shares: the preview image at the top, if the
---- module has one, and the metadata below it.
+-- Scroll only when rows do not fit. The same job.skip also drives frame
+-- and cover selection, so scrolling a video must not erase a complete grid.
+local function metadata(job, key, output, image, info, more, err)
+	local entries, custom, options = prepare(job, output)
+	local plan
+	if custom and options and not err and (not image or info) and not output:match("^Error:") then
+		local cw, ch
+		if info and rt.term and rt.term.cell_size then
+			cw, ch = rt.term.cell_size()
+		end
+		plan = responsive.plan(job.area, entries, info, options, cw, ch, rt.preview)
+	end
+	local skip = job.skip
+	-- F4 delegates to the metadata-only previewer. It has no frame limit
+	-- callback, but must keep the current frame index for the next F4.
+	local function can_keep_position()
+		return job.args.no_preview or (more and more(job))
+	end
+	local function bound()
+		local units = M.get_state(const.STATE_KEY.units) or 0
+		ya.emit("peek", { math.max(0, skip - math.abs(units)), only_if = job.file.url, upper_bound = true })
+	end
+	if plan then
+		if skip > 0 and not can_keep_position() then
+			return bound()
+		end
+		return grid_lines(plan.grid), #plan.grid.rows, true, plan.grid.width, plan
+	end
+
+	-- Wide values may have needed wrapping. If even the wrapped list fits
+	-- in the normal allocation, keep it in view while seeking as well.
+	if custom and options and skip > 0 and not err then
+		local all, count, complete, width = render(job, 0, entries, custom)
+		if complete and count <= (image and job.area.h // 2 or job.area.h) then
+			if not can_keep_position() then
+				return bound()
+			end
+			return all, count, true, width
+		end
+	end
+
+	local lines, last_line, eof, width = render(job, skip, entries, custom)
+	if eof and #lines == 0 and skip > 0 then
+		if not (more and more(job)) then
+			return bound()
+		end
+		local units = math.abs(M.get_state(const.STATE_KEY.units) or 0)
+		local last = M.get_state(const.STATE_KEY.last_valid_mediainfo_skip)
+		skip = last and last[key] or math.max(0, skip - units)
+		lines, last_line, eof, width = render(job, skip, entries, custom)
+		while #lines == 0 and skip > 0 and units > 0 do
+			skip = math.max(0, skip - units)
+			lines, last_line, eof, width = render(job, skip, entries, custom)
+		end
+	end
+	if #lines > 0 then
+		M.set_state(const.STATE_KEY.last_valid_mediainfo_skip, { [key] = skip })
+	end
+	return lines, math.min(job.area.h, last_line), eof, width
+end
+
+--- The peek shared by the media modules.
 --- `image` is the cached preview image, nil for a module that only shows
 --- metadata. `more(job)` tells whether scrolling past the end of the metadata
 --- still has something to show, such as later video frames or further layers.
@@ -372,7 +456,16 @@ function M.peek(module, job, image, more)
 	end
 
 	local key = tostring(M.cache(job))
-	local lines, height, eof, width = {}, 0, true, nil
+	local area = job.area
+	if area.w < 1 or area.h < 1 then
+		return
+	end
+	local info = image and ya.image_info(image)
+	if info and info.w == 1 and info.h == 1 then
+		-- The audio module caches a blank pixel when there is no cover.
+		image, info = nil, nil
+	end
+	local lines, height, eof, width, plan = {}, 0, true, nil, nil
 	if not job.args.no_metadata then
 		local output = M.read_mediainfo_cached_file(key .. const.suffix)
 		if output and output:match("^Error:") then
@@ -384,29 +477,10 @@ function M.peek(module, job, image, more)
 			output = M.read_mediainfo_cached_file(key .. const.suffix)
 		end
 		if output then
-			local skip = job.skip
-			local last_line
-			lines, last_line, eof, width = M.metadata_lines(job, output, skip)
-			if eof and #lines == 0 and skip > 0 then
-				local units = M.get_state(const.STATE_KEY.units) or 0
-				if not (more and more(job)) then
-					ya.emit("peek", { math.max(0, job.skip - units), only_if = job.file.url, upper_bound = true })
-					return
-				end
-				-- Scrolling goes on through the frames or layers, and the metadata
-				-- stays at the last position that showed any.
-				local last = M.get_state(const.STATE_KEY.last_valid_mediainfo_skip)
-				skip = last and last[key] or math.max(0, skip - units)
-				lines, last_line, eof, width = M.metadata_lines(job, output, skip)
-				while #lines == 0 and skip > 0 and units > 0 do
-					skip = math.max(0, skip - units)
-					lines, last_line, eof, width = M.metadata_lines(job, output, skip)
-				end
+			lines, height, eof, width, plan = metadata(job, key, output, image, info, more, preload_err)
+			if not lines then
+				return
 			end
-			if #lines > 0 then
-				M.set_state(const.STATE_KEY.last_valid_mediainfo_skip, { [key] = skip })
-			end
-			height = math.min(job.area.h, last_line)
 		end
 	end
 	-- An error goes first, where metadata too long for the pane cannot hide it.
@@ -414,10 +488,6 @@ function M.peek(module, job, image, more)
 		table.insert(lines, 1, error_line(preload_err))
 	end
 
-	local area = job.area
-	if image and blank(image) then
-		image = nil
-	end
 	if not image then
 		M.force_render()
 		ya.preview_widget(job, { ui.Clear(area), text(fit(lines, area.h, eof, 0), area, width) })
@@ -429,6 +499,9 @@ function M.peek(module, job, image, more)
 	-- that area would otherwise mix with it.
 	local old = M.get_state(const.STATE_KEY.prev_metadata_area)
 	if old and old.win_x == area.x and old.win_y == area.y and old.win_w == area.w and old.win_h == area.h then
+		-- A full-pane clear after F4 can restart this peek. Consume the
+		-- previous rectangle first so the next task will not clear it again.
+		M.set_state(const.STATE_KEY.prev_metadata_area, nil)
 		ya.preview_widget(job, { ui.Clear(ui.Rect({ x = old.x, y = old.y, w = old.w, h = old.h })) })
 	end
 	M.force_render()
@@ -437,7 +510,7 @@ function M.peek(module, job, image, more)
 	-- the third value.
 	local drawn, image_err, margin
 	if fs.cha(image) then
-		drawn, image_err, margin = ya.image_show(image, ui.Rect({
+		drawn, image_err, margin = ya.image_show(image, ui.Rect(plan and plan.image or {
 			x = area.x,
 			y = area.y,
 			w = area.w,
@@ -450,13 +523,26 @@ function M.peek(module, job, image, more)
 	if not drawn and image_err then
 		table.insert(lines, 1, error_line(image_err))
 	end
+	if drawn and plan and plan.right then
+		-- Align the column with the visible picture, including the top
+		-- margin added by main.lua when vertical centering is enabled.
+		local dy = math.max(0, math.min(area.h - height, (drawn.h + (margin or 0) - height) // 2))
+		local side = ui.Rect({ x = plan.right, y = area.y + dy, w = width, h = height })
+		ya.preview_widget(job, { text(lines, side, width) })
+		M.set_state(const.STATE_KEY.prev_metadata_area, drawn_area(side, area))
+		M.set_state(const.STATE_KEY.prev_image_height, nil)
+		return
+	end
+
 	local rooms = M.get_state(const.STATE_KEY.prev_image_height)
-	local room = drawn and { h = drawn.h, margin = margin or 0 } or (rooms and rooms[key]) or { h = 0, margin = 0 }
+	local room = drawn and { h = drawn.h, margin = margin or 0 } or (not plan and rooms and rooms[key])
+		or { h = 0, margin = 0 }
 	if drawn then
 		M.set_state(const.STATE_KEY.prev_image_height, { [key] = room })
 	end
 
-	local below = ui.Rect({ x = area.x, y = area.y + room.h, w = area.w, h = area.h - room.h })
+	local used = math.min(area.h, room.h)
+	local below = ui.Rect({ x = area.x, y = area.y + used, w = area.w, h = area.h - used })
 	local fitted, rows = fit(lines, below.h, eof, room.margin)
 	ya.preview_widget(job, { text(fitted, ui.Rect({ x = below.x, y = below.y, w = below.w, h = rows }), width) })
 	M.set_state(const.STATE_KEY.prev_metadata_area, not job.args.no_metadata and drawn_area(below, area) or nil)

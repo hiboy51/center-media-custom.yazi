@@ -4,6 +4,8 @@ require("center-media-custom"):setup({
 	horizontal = false,
 	vertical = false,
 	text = "off",
+	-- 自适应为默认值。position 可选 "right" 或 "bottom"，columns 可选 1 或 2。
+	responsive = { position = "auto", columns = "auto" },
 	layouts = {
 		video = {
 			{ label = "格式", fields = { "General.Format", "Video.Format", "General.File size" } },

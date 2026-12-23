@@ -5,6 +5,7 @@ local M = {}
 local const = require(".const")
 local utils = require(".utils")
 local layout = require(".layout")
+local responsive = require(".responsive")
 
 local adobe = require(".adobe")
 local audio = require(".audio")
@@ -105,6 +106,7 @@ function M:setup(opts)
 	end
 
 	utils.set_state(const.STATE_KEY.layouts, layout.compile(opts.layouts))
+	utils.set_state(const.STATE_KEY.responsive, responsive.compile(opts.responsive, opts.horizontal))
 	utils.set_state(
 		const.STATE_KEY.skip_labels,
 		opts.skip_labels == false and {} or set_of(opts.skip_labels) or const.skip_labels
